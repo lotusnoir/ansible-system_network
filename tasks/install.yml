@@ -27,6 +27,42 @@
     - ansible_facts.os_family == 'Debian'
     - network_primary_ip | default('', true) | length > 0
 
+# Nothing is done on RedHat: say it instead of a silent success
+- name: "REDHAT | Not managed by this role"
+  ansible.builtin.debug:
+    msg: "network_primary_ip and network_addtionnal_ips only apply to the Debian family: use ansible-system_interfaces on this host."
+  when:
+    - ansible_facts.os_family == 'RedHat'
+    - network_primary_ip | default('', true) | length > 0 or network_addtionnal_ips | default('', true) | length > 0
+
+# The addresses which are not declared any more would stay until the next reboot
+- name: "DEBIAN | Take down the removed addresses"
+  ansible.builtin.shell: |
+    set -o pipefail
+    [ -f "$FILE" ] && command -v ifdown > /dev/null || exit 0
+    awk '$1 == "iface" { name = $2 } $1 == "address" { print name "=" $2 }' "$FILE" | while read -r alias; do
+      case " $WANTED " in
+        *" $alias "*) ;;
+        *) ifdown "${alias%=*}" && echo "down $alias" ;;
+      esac
+    done
+  args:
+    executable: /bin/bash
+  environment:
+    FILE: /etc/network/interfaces.d/other_interfaces
+    WANTED: "{% for ip in network_addtionnal_ips | default([], true) %}{{ ip.interface | default((ansible_facts.default_ipv4 | default({})).interface) }}:{{ loop.index }}={{ ip.address }} {% endfor %}"
+  register: __removed_addresses
+  changed_when: "'down' in __removed_addresses.stdout"
+  when: ansible_facts.os_family == 'Debian'
+
+- name: "DEBIAN | Remove the file of the additional ips"
+  ansible.builtin.file:
+    path: /etc/network/interfaces.d/other_interfaces
+    state: absent
+  when:
+    - ansible_facts.os_family == 'Debian'
+    - network_addtionnal_ips | default('', true) | length == 0
+
 - name: "Add adidtionnal ips"
   ansible.builtin.template:
     src: other_interfaces.j2
